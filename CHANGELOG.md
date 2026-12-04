@@ -11,6 +11,7 @@ Earlier changes are recorded in the workspace [`CHANGELOG.md`](../CHANGELOG.md).
 
 ### Changed
 
+- **Breaking:** replaced the `chrono` dependency with `time` 0.3 (`chrono` is unmaintained, RUSTSEC-2026-0543). `armature-log` exposes no chrono-typed public API, so no signature changes; the change is breaking only in that `chrono` is no longer pulled into your dependency graph through this crate (and through `armature-core` and every other crate that reaches chrono only via `armature-log`) — if your code used `chrono` relying on that, add it to your own `Cargo.toml`. There is no user-configurable timestamp format string. Output is unchanged: the JSON `timestamp` is still exactly chrono's `to_rfc3339()` form (`2026-01-02T03:04:05.123+00:00`, 0/3/6/9 fractional digits), Pretty still prints local `YYYY-MM-DD HH:MM:SS.mmm` and Compact local `HH:MM:SS`. If the local UTC offset cannot be determined, Pretty and Compact fall back to UTC instead of failing. The module docs now show the real `+00:00` suffix instead of `Z`.
 - Raised the MSRV to Rust 1.100 (`rust-version = "1.100"`); the CI MSRV job now checks on 1.100.0.
 
 ### Removed

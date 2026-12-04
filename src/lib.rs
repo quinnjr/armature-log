@@ -21,7 +21,7 @@
 //!
 //! // Default: JSON output
 //! info!("Server started on port {}", 8080);
-//! // {"timestamp":"2024-12-20T12:00:00Z","level":"INFO","target":"my_app","message":"Server started on port 8080"}
+//! // {"timestamp":"2024-12-20T12:00:00+00:00","level":"INFO","target":"my_app","message":"Server started on port 8080"}
 //!
 //! // With target
 //! debug!(target: "armature::router", "Matching route: {}", "/api/users");
@@ -74,7 +74,7 @@
 //!
 //! ## JSON (Default)
 //! ```text
-//! {"timestamp":"2024-12-20T12:00:00Z","level":"INFO","target":"my_app","message":"Server started"}
+//! {"timestamp":"2024-12-20T12:00:00+00:00","level":"INFO","target":"my_app","message":"Server started"}
 //! ```
 //!
 //! ## Pretty
@@ -742,6 +742,60 @@ fn log_pretty_runtime(
     );
 }
 
+/// The current time in the system's local UTC offset, falling back to UTC
+/// when the offset cannot be determined.
+fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+}
+
+/// `YYYY-MM-DD HH:MM:SS.mmm`, the Pretty-format timestamp.
+///
+/// Written component by component so it cannot fail, unlike `time`'s
+/// fallible `format`.
+fn pretty_timestamp(t: time::OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        t.millisecond()
+    )
+}
+
+/// `HH:MM:SS`, the Compact-format timestamp.
+fn compact_timestamp(t: time::OffsetDateTime) -> String {
+    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
+}
+
+/// RFC 3339 in UTC, byte-for-byte what chrono's `DateTime<Utc>::to_rfc3339`
+/// produced: a `+00:00` offset and 0, 3, 6 or 9 fractional digits, the fewest
+/// that represent the nanoseconds exactly.
+fn rfc3339_utc(t: time::OffsetDateTime) -> String {
+    let t = t.to_offset(time::UtcOffset::UTC);
+    let nanos = t.nanosecond();
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos.is_multiple_of(1_000_000) {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos.is_multiple_of(1_000) {
+        format!(".{:06}", nanos / 1_000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}+00:00",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
 /// Render a single Pretty-format log line into `w`.
 ///
 /// Split out from [`log_pretty_runtime`] (which always writes to process
@@ -758,8 +812,7 @@ fn write_pretty<W: Write>(
 ) {
     // Timestamp
     if timestamps {
-        let now = chrono::Local::now();
-        let _ = write!(w, "{} ", now.format("%Y-%m-%d %H:%M:%S%.3f"));
+        let _ = write!(w, "{} ", pretty_timestamp(local_now()));
     }
 
     // Level
@@ -823,8 +876,7 @@ fn write_compact<W: Write>(
     module_path: bool,
 ) {
     if timestamps {
-        let now = chrono::Local::now();
-        let _ = write!(w, "{} ", now.format("%H:%M:%S"));
+        let _ = write!(w, "{} ", compact_timestamp(local_now()));
     }
 
     let _ = write!(w, "{} ", level.as_str().chars().next().unwrap_or('?'));
@@ -898,7 +950,7 @@ fn render_json(level: Level, target: &str, message: &str) -> Option<String> {
     }
 
     let entry = LogEntry {
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: rfc3339_utc(time::OffsetDateTime::now_utc()),
         level: level.as_str(),
         target,
         message,
@@ -910,7 +962,7 @@ fn render_json(level: Level, target: &str, message: &str) -> Option<String> {
 #[cfg(not(feature = "json"))]
 fn render_json(level: Level, target: &str, message: &str) -> Option<String> {
     // Fallback without serde - manually escape JSON strings
-    let timestamp = chrono::Utc::now().to_rfc3339();
+    let timestamp = rfc3339_utc(time::OffsetDateTime::now_utc());
     Some(format!(
         r#"{{"timestamp":"{}","level":"{}","target":"{}","message":"{}"}}"#,
         timestamp,
@@ -1556,5 +1608,44 @@ mod tests {
             9,
             "expected an 'HH:MM:SS ' shaped prefix, got: {ts_prefix:?}"
         );
+    }
+
+    fn fixed_instant(nanos: u32) -> time::OffsetDateTime {
+        time::OffsetDateTime::from_unix_timestamp(1_767_323_045)
+            .unwrap()
+            .replace_nanosecond(nanos)
+            .unwrap()
+    }
+
+    #[test]
+    fn rfc3339_utc_matches_chrono_to_rfc3339() {
+        // 2026-01-02T03:04:05Z; expected strings are what chrono's
+        // `DateTime<Utc>::to_rfc3339` produced for the same instants.
+        assert_eq!(rfc3339_utc(fixed_instant(0)), "2026-01-02T03:04:05+00:00");
+        assert_eq!(
+            rfc3339_utc(fixed_instant(123_000_000)),
+            "2026-01-02T03:04:05.123+00:00"
+        );
+        assert_eq!(
+            rfc3339_utc(fixed_instant(123_456_000)),
+            "2026-01-02T03:04:05.123456+00:00"
+        );
+        assert_eq!(
+            rfc3339_utc(fixed_instant(123_456_789)),
+            "2026-01-02T03:04:05.123456789+00:00"
+        );
+    }
+
+    #[test]
+    fn rfc3339_utc_normalises_offset_to_utc() {
+        let shifted = fixed_instant(0).to_offset(time::UtcOffset::from_hms(5, 30, 0).unwrap());
+        assert_eq!(rfc3339_utc(shifted), "2026-01-02T03:04:05+00:00");
+    }
+
+    #[test]
+    fn pretty_and_compact_timestamps_have_pinned_shape() {
+        let t = fixed_instant(7_000_000);
+        assert_eq!(pretty_timestamp(t), "2026-01-02 03:04:05.007");
+        assert_eq!(compact_timestamp(t), "03:04:05");
     }
 }
