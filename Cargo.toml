@@ -2,7 +2,7 @@
 name = "armature-log"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.94.1"
+rust-version = "1.100"
 authors = ["Joseph Quinn <quinn.josephr@proton.me>"]
 license = "Apache-2.0"
 repository = "https://github.com/quinnjr/armature-log"
@@ -21,7 +21,6 @@ color = ["dep:colored"]
 json = ["dep:serde_json", "dep:serde"]
 
 [dependencies]
-log = "0.4"
 once_cell = "1.21"
 chrono = "0.4"
 
